@@ -237,6 +237,7 @@ export function AppContent() {
         productsFromFirestore={productsFromFirestore}
         onExitAdmin={() => setActiveView('home')}
         onLogout={handleAdminLogout}
+        onTokenRefreshed={(newToken) => setAdminToken(newToken)}
       />
     );
   }

@@ -6,12 +6,16 @@ import {
   CheckCircle2,
   Edit3,
   Eye,
+  EyeOff,
   FolderPlus,
+  KeyRound,
   Loader2,
+  Lock,
   LogOut,
   Package,
   Plus,
   Search,
+  Settings,
   ShieldAlert,
   ShieldCheck,
   ShoppingBag,
@@ -42,9 +46,10 @@ interface AdminDashboardProps {
   productsFromFirestore: boolean;
   onExitAdmin: () => void;
   onLogout: () => void;
+  onTokenRefreshed: (newToken: string) => void;
 }
 
-type AdminTab = 'overview' | 'orders' | 'products' | 'categories';
+type AdminTab = 'overview' | 'orders' | 'products' | 'categories' | 'settings';
 
 const ORDER_STATUSES: OrderStatus[] = [
   'New',
@@ -75,6 +80,7 @@ export function AdminDashboard({
   productsFromFirestore,
   onExitAdmin,
   onLogout,
+  onTokenRefreshed,
 }: AdminDashboardProps) {
   const [activeTab, setActiveTab] = useState<AdminTab>('overview');
   const [firebaseUser, setFirebaseUser] = useState<User | null>(auth.currentUser);
@@ -106,6 +112,19 @@ export function AdminDashboard({
   const [categoryFormError, setCategoryFormError] = useState('');
   const [confirmDeleteCategory, setConfirmDeleteCategory] = useState<Category | null>(null);
 
+  // Settings / Change Password state
+  const [passwordSource, setPasswordSource] = useState<'env' | 'changed' | 'setup' | 'none'>('none');
+  const [passwordUpdatedAt, setPasswordUpdatedAt] = useState<string | null>(null);
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [showCurrentPwd, setShowCurrentPwd] = useState(false);
+  const [showNewPwd, setShowNewPwd] = useState(false);
+  const [showConfirmPwd, setShowConfirmPwd] = useState(false);
+  const [pwdSaving, setPwdSaving] = useState(false);
+  const [pwdError, setPwdError] = useState('');
+  const [pwdSuccess, setPwdSuccess] = useState('');
+
   const showToast = (msg: string) => {
     setToastMsg(msg);
     window.setTimeout(() => setToastMsg(null), 3500);
@@ -118,16 +137,21 @@ export function AdminDashboard({
     return unsub;
   }, []);
 
-  // Verify backend Bearer token periodically
+  // Verify backend Bearer token and fetch password metadata
   useEffect(() => {
     let active = true;
     fetch('/api/admin/session', {
       headers: { Authorization: `Bearer ${adminToken}` },
     })
-      .then((res) => {
-        if (!res.ok && active) {
-          onLogout();
+      .then(async (res) => {
+        if (!res.ok) {
+          if (active) onLogout();
+          return;
         }
+        const data = await res.json().catch(() => ({}));
+        if (!active) return;
+        if (data.passwordSource) setPasswordSource(data.passwordSource);
+        setPasswordUpdatedAt(data.passwordUpdatedAt || null);
       })
       .catch(() => {});
     return () => {
@@ -438,6 +462,84 @@ export function AdminDashboard({
     }
   };
 
+  const handleChangePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPwdError('');
+    setPwdSuccess('');
+
+    const cur = currentPassword.trim();
+    const next = newPassword.trim();
+    const conf = confirmPassword.trim();
+
+    if (!cur) {
+      setPwdError('Please enter your current admin password.');
+      return;
+    }
+    if (next.length < 6) {
+      setPwdError('New password must be at least 6 characters long.');
+      return;
+    }
+    if (next !== conf) {
+      setPwdError('New password and confirmation do not match.');
+      return;
+    }
+    if (next === cur) {
+      setPwdError('New password must be different from your current password.');
+      return;
+    }
+
+    setPwdSaving(true);
+    try {
+      const response = await fetch('/api/admin/change-password', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify({
+          currentPassword: cur,
+          newPassword: next,
+          confirmPassword: conf,
+        }),
+      });
+
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || !data.ok) {
+        if (response.status === 401 && data.errorCode === 'UNAUTHORIZED') {
+          onLogout();
+          return;
+        }
+        setPwdError(data.message || 'Could not update the admin password.');
+        return;
+      }
+
+      if (data.token) {
+        onTokenRefreshed(data.token);
+      }
+      if (data.source) {
+        setPasswordSource(data.source);
+      }
+      if (data.updatedAt) {
+        setPasswordUpdatedAt(data.updatedAt);
+      }
+
+      setCurrentPassword('');
+      setNewPassword('');
+      setConfirmPassword('');
+      setShowCurrentPwd(false);
+      setShowNewPwd(false);
+      setShowConfirmPwd(false);
+      const message =
+        data.message || 'Admin password changed successfully. Your previous password no longer works.';
+      setPwdSuccess(message);
+      showToast('Admin password updated successfully.');
+    } catch {
+      setPwdError('Could not reach the backend server. Please try again.');
+    } finally {
+      setPwdSaving(false);
+    }
+  };
+
   return (
     <div className="min-h-screen bg-[#0B0908] text-[#FAF5EE] pb-20">
       {/* Admin Top Bar */}
@@ -559,6 +661,7 @@ export function AdminDashboard({
               { id: 'orders', label: `Orders (${orders.length})`, icon: Package },
               { id: 'products', label: `Products (${products.length})`, icon: Tag },
               { id: 'categories', label: `Categories (${categories.length})`, icon: FolderPlus },
+              { id: 'settings', label: 'Settings', icon: Settings },
             ] as const
           ).map((tab) => {
             const Icon = tab.icon;
@@ -910,6 +1013,195 @@ export function AdminDashboard({
                 </div>
               ))}
             </div>
+          </div>
+        )}
+
+        {/* SETTINGS TAB */}
+        {activeTab === 'settings' && (
+          <div className="max-w-2xl space-y-6">
+            <div className="space-y-1">
+              <h2 className="font-display text-2xl font-bold text-[#FAF5EE]">Admin Settings</h2>
+              <p className="text-sm text-[#C7B8A6]">
+                Manage your store portal password securely. Changes take effect immediately and invalidate older passwords.
+              </p>
+            </div>
+
+            {/* Security Status Card */}
+            <div className="glass-card rounded-2xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 border border-[#F6C177]/15">
+              <div className="flex items-start gap-3">
+                <div className="w-10 h-10 rounded-xl bg-[#F58220]/15 border border-[#F58220]/35 flex items-center justify-center text-[#F58220] shrink-0">
+                  <Lock className="w-5 h-5" />
+                </div>
+                <div className="space-y-0.5">
+                  <div className="text-sm font-semibold text-[#FAF5EE]">
+                    Password Protection Active
+                  </div>
+                  <div className="text-xs text-[#A99886]">
+                    {passwordSource === 'env'
+                      ? 'Verified via server environment secret (ADMIN_PASSCODE)'
+                      : passwordSource === 'changed'
+                        ? 'Verified via salted server-side password hash (updated via Settings)'
+                        : 'Verified via salted server-side password hash (initial setup)'}
+                  </div>
+                  {passwordUpdatedAt && (
+                    <div className="text-xs text-[#F6C177]">
+                      Last updated: {new Date(passwordUpdatedAt).toLocaleString()}
+                    </div>
+                  )}
+                </div>
+              </div>
+              <div className="text-xs text-[#C7B8A6] sm:text-right shrink-0">
+                Never stored in browser or public database
+              </div>
+            </div>
+
+            {/* Change Password Form */}
+            <form
+              onSubmit={handleChangePassword}
+              className="glass-card rounded-3xl p-5 sm:p-7 space-y-5 border border-[#F6C177]/20"
+            >
+              <div className="flex items-center gap-2.5 border-b border-white/10 pb-3.5">
+                <KeyRound className="w-5 h-5 text-[#F58220]" />
+                <h3 className="font-display text-xl font-semibold text-[#FAF5EE]">
+                  Change Password
+                </h3>
+              </div>
+
+              <div className="space-y-4">
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="settings-current-password"
+                    className="block text-xs font-medium text-[#EDE5DA]"
+                  >
+                    Current Password
+                  </label>
+                  <div className="relative">
+                    <input
+                      id="settings-current-password"
+                      type={showCurrentPwd ? 'text' : 'password'}
+                      value={currentPassword}
+                      onChange={(e) => {
+                        setCurrentPassword(e.target.value);
+                        if (pwdSuccess) setPwdSuccess('');
+                      }}
+                      placeholder="Enter your current admin password"
+                      autoComplete="current-password"
+                      className="w-full min-h-[48px] pl-4 pr-12 py-2.5 rounded-xl bg-[#16100D] border border-white/15 text-sm text-[#FAF5EE] placeholder:text-[#7D6E60] focus:outline-none focus:border-[#F58220]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowCurrentPwd((prev) => !prev)}
+                      aria-label={showCurrentPwd ? 'Hide current password' : 'Show current password'}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 w-9 h-9 rounded-lg flex items-center justify-center text-[#A99886] hover:text-[#FAF5EE] cursor-pointer"
+                    >
+                      {showCurrentPwd ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="settings-new-password"
+                    className="block text-xs font-medium text-[#EDE5DA]"
+                  >
+                    New Password
+                  </label>
+                  <div className="relative">
+                    <input
+                      id="settings-new-password"
+                      type={showNewPwd ? 'text' : 'password'}
+                      value={newPassword}
+                      onChange={(e) => {
+                        setNewPassword(e.target.value);
+                        if (pwdSuccess) setPwdSuccess('');
+                      }}
+                      placeholder="Enter a new password (min. 6 characters)"
+                      autoComplete="new-password"
+                      className="w-full min-h-[48px] pl-4 pr-12 py-2.5 rounded-xl bg-[#16100D] border border-white/15 text-sm text-[#FAF5EE] placeholder:text-[#7D6E60] focus:outline-none focus:border-[#F58220]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowNewPwd((prev) => !prev)}
+                      aria-label={showNewPwd ? 'Hide new password' : 'Show new password'}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 w-9 h-9 rounded-lg flex items-center justify-center text-[#A99886] hover:text-[#FAF5EE] cursor-pointer"
+                    >
+                      {showNewPwd ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="settings-confirm-password"
+                    className="block text-xs font-medium text-[#EDE5DA]"
+                  >
+                    Confirm New Password
+                  </label>
+                  <div className="relative">
+                    <input
+                      id="settings-confirm-password"
+                      type={showConfirmPwd ? 'text' : 'password'}
+                      value={confirmPassword}
+                      onChange={(e) => {
+                        setConfirmPassword(e.target.value);
+                        if (pwdSuccess) setPwdSuccess('');
+                      }}
+                      placeholder="Re-enter your new password"
+                      autoComplete="new-password"
+                      className="w-full min-h-[48px] pl-4 pr-12 py-2.5 rounded-xl bg-[#16100D] border border-white/15 text-sm text-[#FAF5EE] placeholder:text-[#7D6E60] focus:outline-none focus:border-[#F58220]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowConfirmPwd((prev) => !prev)}
+                      aria-label={showConfirmPwd ? 'Hide confirm password' : 'Show confirm password'}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 w-9 h-9 rounded-lg flex items-center justify-center text-[#A99886] hover:text-[#FAF5EE] cursor-pointer"
+                    >
+                      {showConfirmPwd ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {pwdError && (
+                <div className="p-3.5 rounded-2xl bg-red-950/50 border border-red-400/40 text-xs text-red-200 flex items-start gap-2.5 leading-relaxed">
+                  <AlertCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+                  <span>{pwdError}</span>
+                </div>
+              )}
+
+              {pwdSuccess && (
+                <div
+                  role="status"
+                  className="p-3.5 rounded-2xl bg-[#F58220]/15 border border-[#F58220]/45 text-xs sm:text-sm text-[#FAF5EE] flex items-start gap-2.5 leading-relaxed"
+                >
+                  <CheckCircle2 className="w-5 h-5 text-[#F6C177] shrink-0 mt-0.5" />
+                  <span>{pwdSuccess}</span>
+                </div>
+              )}
+
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2 border-t border-white/10">
+                <p className="text-xs text-[#A99886]">
+                  Other open admin sessions are signed out automatically when you change the password.
+                </p>
+                <button
+                  type="submit"
+                  disabled={pwdSaving}
+                  className="min-h-[48px] px-6 py-3 rounded-xl bg-gradient-to-r from-[#F58220] to-[#D97706] text-[#0B0908] font-bold text-sm inline-flex items-center justify-center gap-2 shadow-lg shadow-[#F58220]/20 hover:brightness-110 disabled:opacity-60 transition-all shrink-0 cursor-pointer"
+                >
+                  {pwdSaving ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      <span>Updating...</span>
+                    </>
+                  ) : (
+                    <>
+                      <KeyRound className="w-4 h-4" />
+                      <span>Update Password</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </form>
           </div>
         )}
       </main>
