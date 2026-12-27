@@ -1,0 +1,6 @@
+{
+  "name": "A&S Foods — Frozen Delicacies",
+  "description": "Premium homemade frozen food store in Saddar Cantt, Lahore. Order fresh-frozen fish, kababs, nuggets, samosas, and sweet cookies via WhatsApp or direct checkout.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
